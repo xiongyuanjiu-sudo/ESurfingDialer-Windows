@@ -1,0 +1,59 @@
+[package]
+name = "esurfing-dialer-windows"
+version = "1.0.0"
+edition = "2021"
+description = "ESurfingDialer Windows client (CCTP + optional H3C Portal) written in pure Rust"
+license = "MIT"
+
+[[bin]]
+name = "ESurfingDialer"
+path = "src/main.rs"
+
+[dependencies]
+# Upstream shared core (CCTP crypto, protocol, models)
+esurfing-core = { path = "../ESurfingDialer-Core" }
+
+# HTTP / URL / Parsing
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "cookies", "rustls-tls", "charset"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+base64 = "0.22"
+
+# Core utilities
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+
+# Native GUI & System Tray
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+raw-window-handle = "0.6"
+tray-icon = "0.20"
+rfd = "0.15"
+
+# Windows APIs (DPAPI, Network adapters, WLAN, Registry, Mutex, DWM, Shell notifications)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

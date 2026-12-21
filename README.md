@@ -1,0 +1,36 @@
+# ESurfingDialer-Windows
+
+基于纯 Rust（`eframe` / `egui`）编写的 Windows 校园网自动认证客户端，零 WebView2 / OpenSSL 依赖。
+
+## 上游核心依赖
+
+本仓库通过 Cargo 路径依赖复用上游共享核心仓库：
+
+- `esurfing-core`：[ESurfingDialer-Core](https://gitee.com/xiong-yuanjiu/ESurfingDialer-Core)（本地路径 `../ESurfingDialer-Core`，统一维护 9 种 CCTP 加密算法、协议状态与解析、核心数据模型与跨端测试向量）
+
+请确保 `ESurfingDialer-Core` 与本仓库位于同一父目录下（或将 `Cargo.toml` 中的 `path` 改为 Gitee Git 依赖）：
+
+```toml
+esurfing-core = { git = "https://gitee.com/xiong-yuanjiu/ESurfingDialer-Core.git", branch = "main" }
+```
+
+## 主要功能
+
+- 完整支持天翼校园网 CCTP 认证与可选 H3C Portal 自动登录（含五邑大学预设）。
+- Windows 原生 DPAPI 加密保存账号与会话，支持重启无感恢复。
+- 系统级网卡变更即时回调（`NotifyIpInterfaceChange`）与电源唤醒广播（`WM_POWERBROADCAST`）。
+- 被踢下线探测、心跳中断、退避重试与 Windows 原生系统通知提醒。
+- HyperOS 4 Liquid Glass + Win11 Fluent 风格无边框圆角桌面 UI 与系统托盘驻留。
+
+## 构建与测试
+
+```powershell
+cargo test
+cargo build --release
+```
+
+输出二进制位于 `target/release/ESurfingDialer.exe`。
+
+## 开源协议
+
+MIT License

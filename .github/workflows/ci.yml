@@ -1,0 +1,33 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ESurfingDialer-Windows
+      # Note: Update repository owner/name once ESurfingDialer-Core is pushed to GitHub.
+      - uses: actions/checkout@v4
+        with:
+          repository: xiongyuanjiu-sudo/ESurfingDialer-Core
+          path: ESurfingDialer-Core
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        working-directory: ESurfingDialer-Windows
+        run: cargo test --verbose
+      - name: Build release binary
+        working-directory: ESurfingDialer-Windows
+        run: cargo build --release --locked
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESurfingDialer-Windows-x64
+          path: ESurfingDialer-Windows/target/release/ESurfingDialer.exe
