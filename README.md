@@ -1,6 +1,8 @@
 # ESurfingDialer-Windows
 
-基于纯 Rust（`eframe` / `egui`）编写的 Windows 校园网自动认证客户端，零 WebView2 / OpenSSL 依赖。
+基于纯 Rust（`eframe` / `egui`）编写的 Windows **天翼校园网（中国电信 ESurfing）**自动认证客户端，零 WebView2 / OpenSSL 依赖。
+
+> **适用范围**：适用于使用天翼校园网（天翼客户端 CCTP 认证）的高校；可选的 H3C 网页 Portal 自动登录目前仅针对五邑大学适配。本项目为独立第三方开源实现，与中国电信及任何高校均无隶属或官方合作关系。
 
 ## 上游核心依赖
 
