@@ -6,7 +6,9 @@
 
 本仓库通过 Cargo 路径依赖复用上游共享核心仓库：
 
-- `esurfing-core`：[ESurfingDialer-Core](https://gitee.com/xiong-yuanjiu/ESurfingDialer-Core)（本地路径 `../ESurfingDialer-Core`，统一维护 9 种 CCTP 加密算法、协议状态与解析、核心数据模型与跨端测试向量）
+- `esurfing-core`：[ESurfingDialer-Core](https://github.com/xiongyuanjiu-sudo/ESurfingDialer-Core) / [Gitee](https://gitee.com/xiong-yuanjiu/ESurfingDialer-Core)（本地路径 `../ESurfingDialer-Core`，统一维护 9 种 CCTP 加密算法、协议状态与解析、核心数据模型与跨端测试向量）
+
+同生态兄弟仓库：[ESurfingDialer-Android-HyperOS4](https://gitee.com/xiong-yuanjiu/esurfing-dialer-android-hyper-os4)（Android）、[ESurfingDialer-OpenWrt](https://gitee.com/xiong-yuanjiu/ESurfingDialer-OpenWrt)（OpenWrt / ImmortalWrt 路由器）。
 
 请确保 `ESurfingDialer-Core` 与本仓库位于同一父目录下（或将 `Cargo.toml` 中的 `path` 改为 Gitee Git 依赖）：
 
