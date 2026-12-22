@@ -10,10 +10,17 @@ use url::Url;
 use crate::core::crypto::utils::sha256_hex_lower;
 use crate::core::network::connectivity::{ConnectivityClient, ConnectivityStatus};
 use crate::core::network::http::{DialerHttpClient, HttpError};
+use crate::core::network::ip_renew::{
+    current_ipv4_for_index, find_adapter_for_renew, release_and_renew_dhcp,
+    run_elevated_renew_helper,
+};
 use crate::core::network::net_info::{normalize_mac, query_active_snapshot, AdapterSnapshot};
 use crate::core::network::portal::PortalClient;
 use crate::core::network::sms::SmsClient;
 use crate::core::protocol::constants;
+use crate::core::protocol::ip_renew::{
+    classify_ip_renew, cooldown_remaining_secs, IP_RENEW_COOLDOWN_SECS,
+};
 use crate::core::protocol::link_health::{
     external_online_message, is_link_unreachable_error, link_unreachable_message,
     PORTAL_LOGGED_RETRY_SECS,
@@ -44,6 +51,7 @@ enum EngineCommand {
     SendKeepNow,
     ForceTermNow,
     ProbeNow,
+    ChangeIpNow,
     ClearHistory,
     NetworkChanged,
     SystemResume,
@@ -187,6 +195,11 @@ impl DialerEngine {
 
     pub fn probe_now(&self) {
         let _ = self.cmd_tx.send(EngineCommand::ProbeNow);
+        self.wake.wake();
+    }
+
+    pub fn change_ip_now(&self) {
+        let _ = self.cmd_tx.send(EngineCommand::ChangeIpNow);
         self.wake.wake();
     }
 
@@ -403,6 +416,7 @@ impl EngineRunner {
                 EngineCommand::SendKeepNow => self.send_keep_manual(),
                 EngineCommand::ForceTermNow => self.force_term_manual(),
                 EngineCommand::ProbeNow => self.run_diagnostic_probe(),
+                EngineCommand::ChangeIpNow => self.change_ip_manual(),
                 EngineCommand::ClearHistory => {
                     self.heartbeat_history.clear();
                     clear_history();
@@ -1500,6 +1514,106 @@ impl EngineRunner {
             s.next_keep_remaining_sec = 0;
             s.session = meta;
         });
+    }
+
+    /// Release + renew the active adapter's DHCP lease to obtain a new campus
+    /// IPv4. Blocking (runs on the engine thread); the UI shows progress from
+    /// `snapshot.ip_renew_running` / `ip_renew_message`. When the campus DHCP
+    /// server hands out a different address, the normal IP-change path resets
+    /// the login state and re-authenticates automatically.
+    fn change_ip_manual(&mut self) {
+        if self.snapshot.read().map(|s| s.ip_renew_running).unwrap_or(false) {
+            return;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let last_ms = self.snapshot.read().map(|s| s.ip_renew_at_ms).unwrap_or(0);
+        let remaining = cooldown_remaining_secs(last_ms / 1000, now_ms / 1000);
+        if remaining > 0 {
+            let msg = format!(
+                "更换 IP 过于频繁：请 {remaining}s 后再试（冷却 {IP_RENEW_COOLDOWN_SECS}s，避免校园网判定异常）"
+            );
+            self.log_store.warn(&msg);
+            self.update_snap(|s| {
+                s.ip_renew_message = msg.clone();
+                s.ip_renew_at_ms = now_ms;
+            });
+            return;
+        }
+        self.update_snap(|s| {
+            s.ip_renew_running = true;
+            s.ip_renew_message = "正在释放 DHCP 租约并重新获取 IP...".into();
+            s.ip_renew_at_ms = now_ms;
+        });
+        self.log_store.info("开始更换公网 IP：释放并重新获取 DHCP 租约");
+
+        let finish = |runner: &mut Self, msg: String, ok: bool| {
+            if ok {
+                runner.log_store.info(&msg);
+            } else {
+                runner.log_store.warn(&msg);
+            }
+            runner.update_snap(|s| {
+                s.ip_renew_running = false;
+                s.ip_renew_message = msg;
+            });
+        };
+
+        let info = match find_adapter_for_renew(&self.config.preferred_adapter) {
+            Ok(i) => i,
+            Err(e) => {
+                finish(self, format!("更换 IP 失败：{e}"), false);
+                return;
+            }
+        };
+        let old_ip = self
+            .last_adapter
+            .ipv4
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| current_ipv4_for_index(info.if_index))
+            .unwrap_or_default();
+
+        // Release + renew. Without elevation this usually returns ERROR_ACCESS_DENIED;
+        // fall back to the elevated `--renew-dhcp` helper (UAC prompt).
+        let mut result = release_and_renew_dhcp(info.if_index);
+        if let Err(ref e) = result {
+            if e.contains("权限不足") {
+                self.log_store.info("当前权限不足，请求以管理员身份重新获取 DHCP 租约");
+                result = match run_elevated_renew_helper(&self.config.preferred_adapter) {
+                    Ok(0) => Ok(()),
+                    Ok(_) => Err("管理员提权进程执行失败".to_string()),
+                    Err(e2) => Err(e2),
+                };
+            }
+        }
+        if let Err(e) = result {
+            finish(self, format!("更换 IP 失败：{e}"), false);
+            return;
+        }
+
+        // Wait for the interface to come back with an IPv4 (up to 12s).
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut new_ip = String::new();
+        while Instant::now() < deadline {
+            self.poll_adapter(true);
+            let cur = current_ipv4_for_index(info.if_index);
+            if let Some(ip) = cur.filter(|s| !s.is_empty()) {
+                new_ip = ip;
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        self.poll_adapter(true);
+        if new_ip.is_empty() {
+            finish(
+                self,
+                format!("更换 IP 失败：12s 内未重新获得 IPv4（{}）", info.friendly_name),
+                false,
+            );
+            return;
+        }
+        let outcome = classify_ip_renew(&old_ip, &new_ip);
+        finish(self, outcome.message(), true);
     }
 
     fn run_diagnostic_probe(&mut self) {

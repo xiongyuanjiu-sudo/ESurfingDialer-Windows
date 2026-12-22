@@ -19,6 +19,7 @@ pub enum IconKind {
     Ethernet,
     Shield,
     Refresh,
+    Swap,
     Send,
     Plus,
     Trash,
@@ -162,6 +163,29 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, co
                     pos2(tip.x - s * 0.36, tip.y),
                     tip,
                     pos2(tip.x, tip.y + s * 0.36),
+                ],
+                st,
+            ));
+        }
+        IconKind::Swap => {
+            // Two opposing arrows (upper right-going, lower left-going).
+            let y1 = center.y - s * 0.34;
+            let y2 = center.y + s * 0.34;
+            painter.line_segment([pos2(center.x - s * 0.78, y1), pos2(center.x + s * 0.72, y1)], st);
+            painter.add(Shape::line(
+                vec![
+                    pos2(center.x + s * 0.36, y1 - s * 0.36),
+                    pos2(center.x + s * 0.74, y1),
+                    pos2(center.x + s * 0.36, y1 + s * 0.36),
+                ],
+                st,
+            ));
+            painter.line_segment([pos2(center.x + s * 0.78, y2), pos2(center.x - s * 0.72, y2)], st);
+            painter.add(Shape::line(
+                vec![
+                    pos2(center.x - s * 0.36, y2 - s * 0.36),
+                    pos2(center.x - s * 0.74, y2),
+                    pos2(center.x - s * 0.36, y2 + s * 0.36),
                 ],
                 st,
             ));

@@ -14,6 +14,12 @@ use crate::platform::tray::generate_icon_rgba;
 use crate::ui::app::ESurfingApp;
 
 fn main() -> eframe::Result<()> {
+    // Elevated helper mode: `ESurfingDialer.exe --renew-dhcp [--preferred-adapter <name>]`.
+    // Must run before single-instance acquisition and never creates a window.
+    if std::env::args().any(|a| a == "--renew-dhcp") {
+        crate::core::network::ip_renew::run_helper_main();
+    }
+
     let _instance_guard = match acquire_single_instance() {
         Some(g) => g,
         None => {

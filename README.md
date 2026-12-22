@@ -25,6 +25,7 @@ esurfing-core = { git = "https://gitee.com/xiong-yuanjiu/ESurfingDialer-Core.git
 - 系统级网卡变更即时回调（`NotifyIpInterfaceChange`）与电源唤醒广播（`WM_POWERBROADCAST`）。
 - 被踢下线探测、心跳中断、退避重试与 Windows 原生系统通知提醒。
 - HyperOS 4 Liquid Glass + Win11 Fluent 风格无边框圆角桌面 UI 与系统托盘驻留。
+- 一键更换公网 IP：首页「更换 IP」按钮释放并重新获取当前网卡 DHCP 租约（`IpReleaseAddress`/`IpRenewAddress`，非管理员时自动请求 UAC 提权运行 `--renew-dhcp` 辅助进程），30 秒冷却；拿到新 IP 后自动重新认证。
 
 ## 构建与测试
 

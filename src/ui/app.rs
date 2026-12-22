@@ -1091,6 +1091,7 @@ impl ESurfingApp {
                         HomeAction::Start => self.engine.start(self.settings.to_dialer_config()),
                         HomeAction::Stop => self.engine.stop(),
                         HomeAction::Reauth => self.engine.trigger_reauth_now(),
+                        HomeAction::ChangeIp => self.engine.change_ip_now(),
                         HomeAction::SendKeep => self.engine.send_keep_now(),
                         HomeAction::OpenHistory => self.show_history_modal = true,
                         HomeAction::GoToAccounts => self.active_tab = Tab::Accounts,

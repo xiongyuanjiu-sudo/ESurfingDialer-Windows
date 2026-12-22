@@ -16,6 +16,7 @@ pub enum HomeAction {
     Start,
     Stop,
     Reauth,
+    ChangeIp,
     SendKeep,
     OpenHistory,
     GoToAccounts,
@@ -328,6 +329,28 @@ pub fn render_home(
                             lower_left_action = Some(HomeAction::Reauth);
                         }
                     });
+                    ui.add_enabled_ui(!snap.ip_renew_running, |ui| {
+                        let lbl = if snap.ip_renew_running {
+                            "更换中..."
+                        } else {
+                            "更换 IP"
+                        };
+                        if pill_button(
+                            ui,
+                            lbl,
+                            Some(IconKind::Swap),
+                            pal.card_alt,
+                            pal.card_hover,
+                            pal.text,
+                            Some(pal.border),
+                            vec2(96.0, 32.0),
+                        )
+                        .on_hover_text("释放并重新获取 DHCP 租约以申请新的校园网 IPv4（需约 5–15 秒，重认证后恢复在线）")
+                        .clicked()
+                        {
+                            lower_left_action = Some(HomeAction::ChangeIp);
+                        }
+                    });
                     ui.add_enabled_ui(snap.phase == DialerPhase::Online, |ui| {
                         if pill_button(
                             ui,
@@ -350,6 +373,17 @@ pub fn render_home(
                         }
                     });
                 });
+                if !snap.ip_renew_message.is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(&snap.ip_renew_message)
+                                .size(11.5)
+                                .color(if snap.ip_renew_running { pal.warn } else { pal.muted }),
+                        )
+                        .wrap(),
+                    );
+                }
             });
         },
         |ui| {
