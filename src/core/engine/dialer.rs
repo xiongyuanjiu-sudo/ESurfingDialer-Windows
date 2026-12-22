@@ -14,6 +14,10 @@ use crate::core::network::net_info::{normalize_mac, query_active_snapshot, Adapt
 use crate::core::network::portal::PortalClient;
 use crate::core::network::sms::SmsClient;
 use crate::core::protocol::constants;
+use crate::core::protocol::link_health::{
+    external_online_message, is_link_unreachable_error, link_unreachable_message,
+    PORTAL_LOGGED_RETRY_SECS,
+};
 use crate::core::protocol::session::SessionManager;
 use crate::core::protocol::state::DialerState;
 use crate::core::protocol::xml::{
@@ -258,10 +262,15 @@ struct EngineRunner {
     next_keep_trigger: String,
 
     portal_logged: bool,
+    /// Wall-clock ms of the last standalone-portal success (or last direct
+    /// internet proof). 0 when `portal_logged` is off.
+    portal_logged_at_ms: i64,
     standalone_portal_probed: bool,
     external_online_adapter: Option<String>,
     last_external_recheck_ms: i64,
     last_kick_probe_at_ms: i64,
+    /// Consecutive link-unreachable probe cycles (drives exponential backoff).
+    link_unreachable_count: u32,
 
     bound_adapter: Option<String>,
     bound_ipv4: Option<String>,
@@ -307,10 +316,12 @@ impl EngineRunner {
             retry_count: 0,
             next_keep_trigger: "自动".to_string(),
             portal_logged: false,
+            portal_logged_at_ms: 0,
             standalone_portal_probed: false,
             external_online_adapter: None,
             last_external_recheck_ms: 0,
             last_kick_probe_at_ms: 0,
+            link_unreachable_count: 0,
             bound_adapter: None,
             bound_ipv4: None,
             bound_http: None,
@@ -383,7 +394,8 @@ impl EngineRunner {
                 EngineCommand::ReauthNow => {
                     self.external_online_adapter = None;
                     self.standalone_portal_probed = false;
-                    self.portal_logged = false;
+                    self.clear_portal_latch();
+                    self.link_unreachable_count = 0;
                     self.state.write().unwrap().logged = false;
                     self.retry_count = 0;
                     self.log_store.info("手动触发重新探测与认证");
@@ -447,11 +459,12 @@ impl EngineRunner {
         }
 
         self.poll_adapter(true);
-        self.portal_logged = false;
+        self.clear_portal_latch();
         self.standalone_portal_probed = false;
         self.external_online_adapter = None;
         self.last_external_recheck_ms = 0;
         self.retry_count = 0;
+        self.link_unreachable_count = 0;
 
         let restored = self.try_restore_session();
         if !restored {
@@ -582,7 +595,8 @@ impl EngineRunner {
             self.retry_count = 0;
             self.external_online_adapter = None;
             self.standalone_portal_probed = false;
-            self.portal_logged = false;
+            self.clear_portal_latch();
+            self.link_unreachable_count = 0;
             self.release_http_client();
         } else if ip_changed {
             self.log_store.warn(format!(
@@ -593,6 +607,13 @@ impl EngineRunner {
             self.state.write().unwrap().logged = false;
             self.external_online_adapter = None;
             self.standalone_portal_probed = false;
+            self.link_unreachable_count = 0;
+            self.release_http_client();
+        } else if next.ipv4 != self.last_adapter.ipv4 {
+            // IPv4 changed while not logged (e.g. DHCP renew): drop any client
+            // still bound to the previous address so probes never fail with
+            // "address not available".
+            self.link_unreachable_count = 0;
             self.release_http_client();
         } else if let Some(ref bound_name) = self.bound_adapter {
             if !next.adapter_name.eq_ignore_ascii_case(bound_name) {
@@ -600,7 +621,8 @@ impl EngineRunner {
                 self.state.write().unwrap().logged = false;
                 self.external_online_adapter = None;
                 self.standalone_portal_probed = false;
-                self.portal_logged = false;
+                self.clear_portal_latch();
+                self.link_unreachable_count = 0;
                 self.release_http_client();
             }
         }
@@ -648,6 +670,9 @@ impl EngineRunner {
     }
 
     fn step_running(&mut self) -> Duration {
+        // Refresh the adapter snapshot right before probing so an IP change
+        // applied between poll ticks is never used as a stale bind IP.
+        self.poll_adapter(false);
         let adapter = self.last_adapter.clone();
         if !adapter.connected || adapter.ipv4.as_deref().unwrap_or("").is_empty() {
             self.retry_count = 0;
@@ -709,15 +734,31 @@ impl EngineRunner {
             let interval_ms = 25_000i64;
             let elapsed = now_ms - self.last_external_recheck_ms;
             if elapsed < interval_ms {
-                let rem_sec = ((interval_ms - elapsed + 999) / 1000).max(1);
+                let rem_sec = ((interval_ms - elapsed + 999) / 1000).max(1) as u32;
+                let msg = external_online_message(self.portal_logged, Some(rem_sec));
                 self.update_snap(|s| {
                     s.phase = DialerPhase::ExternalOnline;
-                    s.detail_message = format!("当前网络已连通公网 · {rem_sec}s 后巡检连通性");
+                    s.detail_message = msg;
                 });
                 return Duration::from_secs(1);
             }
             self.last_external_recheck_ms = now_ms;
             self.external_online_adapter = None;
+        }
+
+        // Safety latch: a successful standalone-portal login followed by
+        // neither CCTP progress nor direct internet access must not loop forever.
+        if self.portal_logged && !self.session.is_initialized {
+            let now_ms = Utc::now().timestamp_millis();
+            if self.portal_logged_at_ms > 0
+                && now_ms - self.portal_logged_at_ms >= PORTAL_LOGGED_RETRY_SECS * 1000
+            {
+                self.log_store.warn(format!(
+                    "网页 Portal 登录已超过 {PORTAL_LOGGED_RETRY_SECS}s 仍未进入 CCTP 认证或直连公网，重置 Portal 登录状态并重试"
+                ));
+                self.clear_portal_latch();
+                self.standalone_portal_probed = false;
+            }
         }
 
         // Step 5: Optional standalone H3C Portal pre-probe
@@ -762,10 +803,12 @@ impl EngineRunner {
             &client,
             self.config.captive_url.clone(),
         );
+        let mut probe_error: Option<String> = None;
         let mut status = match conn.detect_connectivity(None) {
             Ok(s) => s,
             Err(e) => {
                 self.log_store.error(format!("连通性探测失败: {e}"));
+                probe_error = Some(e);
                 ConnectivityStatus::RequestError
             }
         };
@@ -790,6 +833,12 @@ impl EngineRunner {
 
         match status {
             ConnectivityStatus::Success => {
+                self.link_unreachable_count = 0;
+                if self.portal_logged && self.portal_logged_at_ms > 0 {
+                    // Direct internet access proves the post-portal upstream is open
+                    // right now; keep the latch alive without re-logging in.
+                    self.portal_logged_at_ms = Utc::now().timestamp_millis();
+                }
                 if !self.session.is_initialized {
                     self.external_online_adapter = Some(adapter.adapter_name.clone());
                     self.last_external_recheck_ms = Utc::now().timestamp_millis();
@@ -797,9 +846,10 @@ impl EngineRunner {
                         "网卡 {} ({via}) 204 探测已连通公网，每 25 秒持续巡检",
                         adapter.adapter_name
                     ));
+                    let msg = external_online_message(self.portal_logged, None);
                     self.update_snap(|s| {
                         s.phase = DialerPhase::ExternalOnline;
-                        s.detail_message = "当前网络已连通公网 · 每 25 秒持续巡检".into();
+                        s.detail_message = msg;
                     });
                 } else if self.should_reauthorize() {
                     self.begin_authorization(&adapter);
@@ -808,6 +858,7 @@ impl EngineRunner {
             }
             ConnectivityStatus::RequireAuthorization => {
                 self.external_online_adapter = None;
+                self.link_unreachable_count = 0;
                 if !self.config.has_credentials() {
                     self.update_snap(|s| {
                         s.phase = DialerPhase::ErrorBackoff;
@@ -841,8 +892,9 @@ impl EngineRunner {
             }
             ConnectivityStatus::RequirePortalLogin => {
                 self.external_online_adapter = None;
+                self.link_unreachable_count = 0;
                 self.state.write().unwrap().logged = false;
-                self.portal_logged = false;
+                self.clear_portal_latch();
                 self.handle_standalone_portal(&adapter);
                 if self.config.portal_auto_login {
                     Duration::from_secs(2)
@@ -851,6 +903,29 @@ impl EngineRunner {
                 }
             }
             ConnectivityStatus::RequestError => {
+                // Link-level unreachability (stale DHCP lease, gateway gone) is
+                // not an authentication problem: report it and back off instead
+                // of retrying the portal every few seconds.
+                if probe_error
+                    .as_deref()
+                    .map(is_link_unreachable_error)
+                    .unwrap_or(false)
+                {
+                    self.link_unreachable_count = self.link_unreachable_count.saturating_add(1);
+                    let backoff_sec = link_unreachable_backoff_sec(self.link_unreachable_count);
+                    let ip = adapter.ipv4.as_deref().unwrap_or("");
+                    let msg = format!(
+                        "{}（{}s 后重试）",
+                        link_unreachable_message(&adapter.adapter_name, ip),
+                        backoff_sec
+                    );
+                    self.update_snap(|s| {
+                        s.phase = DialerPhase::LinkUnreachable;
+                        s.detail_message = msg;
+                    });
+                    return Duration::from_secs(backoff_sec as u64);
+                }
+                self.link_unreachable_count = 0;
                 if self.config.portal_auto_login
                     && !self.config.portal_url.trim().is_empty()
                     && !self.portal_logged
@@ -861,6 +936,12 @@ impl EngineRunner {
                     ));
                     self.handle_standalone_portal(&adapter);
                     Duration::from_secs(3)
+                } else if self.portal_logged {
+                    self.update_snap(|s| {
+                        s.phase = DialerPhase::ErrorBackoff;
+                        s.detail_message = "网页 Portal 已登录但上游尚未放行，稍后重试".into();
+                    });
+                    Duration::from_secs(5)
                 } else {
                     self.update_snap(|s| {
                         s.phase = DialerPhase::ErrorBackoff;
@@ -899,6 +980,8 @@ impl EngineRunner {
             g.logged = false;
             g.rotate_client_id();
         }
+        // A new CCTP attempt supersedes any earlier standalone-portal latch.
+        self.clear_portal_latch();
         self.log_store.info("已轮换新 Client-ID，开始 CCTP 完整认证");
 
         self.authorize(adapter);
@@ -1000,6 +1083,7 @@ impl EngineRunner {
 
         let now_ms = Utc::now().timestamp_millis();
         self.retry_count = 0;
+        self.link_unreachable_count = 0;
         self.last_keep_at_ms = now_ms;
         self.last_kick_probe_at_ms = now_ms;
         self.connected_since_ms = now_ms;
@@ -1170,7 +1254,7 @@ impl EngineRunner {
                     NotifyKind::Warning,
                 );
                 self.state.write().unwrap().logged = false;
-                self.portal_logged = false;
+                self.clear_portal_latch();
                 self.standalone_portal_probed = false;
                 self.external_online_adapter = None;
                 clear_active_session(true);
@@ -1625,17 +1709,41 @@ impl EngineRunner {
                     self.log_store
                         .info("独立 H3C Portal 登录成功，等待跳转 CCTP");
                 }
-                self.portal_logged = true;
+                self.mark_portal_logged();
             }
             Err(e) => {
                 self.log_store
                     .error(format!("独立 H3C Portal 登录失败: {e}"));
-                self.update_snap(|s| {
-                    s.phase = DialerPhase::ErrorBackoff;
-                    s.detail_message = "网页 Portal 登录未成功，稍后自动重试".into();
-                });
+                if is_link_unreachable_error(&e) {
+                    let msg = link_unreachable_message(
+                        &adapter.adapter_name,
+                        adapter.ipv4.as_deref().unwrap_or(""),
+                    );
+                    self.update_snap(|s| {
+                        s.phase = DialerPhase::LinkUnreachable;
+                        s.detail_message = msg;
+                    });
+                } else {
+                    self.update_snap(|s| {
+                        s.phase = DialerPhase::ErrorBackoff;
+                        s.detail_message = "网页 Portal 登录未成功，稍后自动重试".into();
+                    });
+                }
             }
         }
+    }
+
+    /// Record a successful standalone-portal login with a fresh timestamp so the
+    /// latch timeout is anchored to this login.
+    fn mark_portal_logged(&mut self) {
+        self.portal_logged = true;
+        self.portal_logged_at_ms = Utc::now().timestamp_millis();
+    }
+
+    /// Forget the standalone-portal latch and its timestamp.
+    fn clear_portal_latch(&mut self) {
+        self.portal_logged = false;
+        self.portal_logged_at_ms = 0;
     }
 
     fn reset_authorization_session(&mut self) {
@@ -1919,6 +2027,17 @@ pub fn auth_retry_delay_ms(retry_count: u32) -> u64 {
     (5_000u64 * exp).min(60_000u64)
 }
 
+/// Backoff for a link that cannot even reach its gateway (stale DHCP lease).
+/// Keeps escalating to 30s so the log does not flood.
+pub fn link_unreachable_backoff_sec(count: u32) -> u32 {
+    match count {
+        0..=1 => 5,
+        2 => 10,
+        3 => 20,
+        _ => 30,
+    }
+}
+
 fn mask_user(user: &str) -> String {
     let chars: Vec<char> = user.chars().collect();
     if chars.len() <= 4 {
@@ -1927,5 +2046,19 @@ fn mask_user(user: &str) -> String {
         let head: String = chars[..3].iter().collect();
         let tail: String = chars[chars.len() - 2..].iter().collect();
         format!("{head}****{tail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_unreachable_backoff_escalates_and_caps() {
+        assert_eq!(link_unreachable_backoff_sec(1), 5);
+        assert_eq!(link_unreachable_backoff_sec(2), 10);
+        assert_eq!(link_unreachable_backoff_sec(3), 20);
+        assert_eq!(link_unreachable_backoff_sec(4), 30);
+        assert_eq!(link_unreachable_backoff_sec(99), 30);
     }
 }

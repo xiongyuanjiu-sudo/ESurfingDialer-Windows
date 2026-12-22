@@ -540,6 +540,7 @@ fn phase_accent(phase: DialerPhase, pal: Palette) -> Color32 {
         DialerPhase::Online | DialerPhase::ExternalOnline => pal.online,
         DialerPhase::Probing | DialerPhase::Authenticating | DialerPhase::WaitingSms => pal.warn,
         DialerPhase::ErrorBackoff => pal.error,
+        DialerPhase::LinkUnreachable => pal.error,
         DialerPhase::Stopped | DialerPhase::WaitingNetwork | DialerPhase::SsidSkipped => pal.muted,
     }
 }
